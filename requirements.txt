@@ -1,0 +1,15 @@
+# Versions the tests were run with (Python 3.11, CPU). Training needs a CUDA build of the same torch version.
+torch==2.14.0
+numpy==1.26.4
+scipy==1.15.3
+shapely==2.1.2
+rasterio==1.4.4
+commonocean-io==2025.1
+commonroad-io==2023.1
+matplotlib==3.6.3
+pandas==3.0.5
+pyproj==3.7.2
+geopandas==1.1.4
+pytest==9.1.1
+# Optional: transformers (model/configuration_dp_vla.py uses a plain stand-in class without it).
+# gen_day.py also needs the AIS pipeline (Marine_Diffusion_Planner/ on the avoid_fixed_rudra branch) and its requirements.

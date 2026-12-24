@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv*/
+
+# Model weights, run outputs and logs (not published)
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npy
+*.npz
+weights*/
+checkpoints*/
+runs/
+logs/
+eval_results*/
+*.log
+*.out
+*.err
+
+# Data (not published)
+*.xml
+*.zip
+*.tar.gz
+*.parquet
+*.csv
+*.jsonl
+*.bin
+data/
+
+# Cluster job scripts, credentials and local tool settings (not published)
+*.cmd
+*.sbatch
+*.pbs
+credentials*.json
+client_secret*.json
+service_account*.json
+token*.json
+.claude/
