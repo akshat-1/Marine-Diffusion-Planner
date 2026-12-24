@@ -144,21 +144,31 @@ def land_clearance_raster(static_obstacles, anchor_xy, anchor_heading, *, cell_s
     Row index increases with local y, column with local x, origin (-half, -half) at cell centre (0, 0): the same
     convention as maritime_raster / reward_fn._sample_raster_bilinear.  ``visible_radius_m`` keeps only land within
     that distance of the ego (= what the map encoder can see), so the loss never asks the model to avoid land it is
-    not shown.  Returns float16 [S, S] (S = 2 * half / cell + 1)."""
+    not shown.  Returns float16 [S, S] (S = 2 * half / cell + 1).
+
+    A land part whose shapely repair or clipping raises is not dropped: the error is counted (``geom_guard``) and the
+    part's raw outline is rasterised instead, with the visible radius applied per cell (see ``_raw_outline_land``)."""
     from shapely import affinity
     from shapely.geometry import Point, box
 
+    from . import geom_guard
     from .maritime_raster import RasterFieldSpec, _polygon_parts, signed_distance_field
     spec = RasterFieldSpec(cell_size_m=cell_size_m, half_extent_m=half_extent_m)
     ax, ay = float(anchor_xy[0]), float(anchor_xy[1])
     reach = half_extent_m * math.sqrt(2.0) + cell_size_m
     world_box = box(ax - reach, ay - reach, ax + reach, ay + reach)
     vis = Point(0.0, 0.0).buffer(float(visible_radius_m), 64) if visible_radius_m else None
-    shapes = []
+    shapes, raw = [], []
     for ob in static_obstacles or ():
         shape = getattr(ob, "obstacle_shape", ob)
         geom = getattr(shape, "shapely_object", shape)
-        for part in _polygon_parts(geom):
+        try:
+            parts = list(_polygon_parts(geom))           # make_valid on invalid polygons
+        except Exception as exc:
+            geom_guard.note("buffer_rule.land_clearance_raster.repair", exc)
+            raw.append(geom)
+            continue
+        for part in parts:
             try:
                 if not part.intersects(world_box):
                     continue
@@ -168,21 +178,66 @@ def land_clearance_raster(static_obstacles, anchor_xy, anchor_heading, *, cell_s
                     local = local.intersection(vis)
                 if not local.is_empty:
                     shapes.append((local, 1))
-            except Exception:
-                continue
+            except Exception as exc:
+                geom_guard.note("buffer_rule.land_clearance_raster.clip", exc)
+                raw.append(part)
     size = spec.size
-    if not shapes:
-        sdf = np.full((size, size), 1.0e4, dtype=np.float32)
-    else:
+    cell, extent = float(spec.cell_size_m), float(spec.half_extent_m)
+    land = None
+    if shapes:
         from rasterio.features import rasterize
         from rasterio.transform import from_origin
-        cell, extent = float(spec.cell_size_m), float(spec.half_extent_m)
         mask = rasterize(shapes, out_shape=(size, size),
                          transform=from_origin(-extent - 0.5 * cell, extent + 0.5 * cell, cell, cell),
                          fill=0, all_touched=True, dtype=np.uint8)
         land = np.flipud(mask).astype(bool)
-        sdf = signed_distance_field(land, cell) if land.any() else np.full((size, size), 1.0e4, np.float32)
+    if raw:
+        extra = _raw_outline_land(raw, ax, ay, float(anchor_heading), size, cell, extent, visible_radius_m)
+        land = extra if land is None else (land | extra)
+    if land is None or not land.any():
+        sdf = np.full((size, size), 1.0e4, dtype=np.float32)
+    else:
+        sdf = signed_distance_field(land, cell)
     return np.clip(sdf, -6.0e4, 6.0e4).astype(np.float16)
+
+
+def _raw_outline_land(geoms, ax, ay, heading, size, cell, extent, visible_radius_m):
+    """Land mask [S, S] (rows = local y) from the raw rings of ``geoms``: rotated into the ego frame with numpy and
+    rasterised by GDAL (even-odd fill), so no GEOS overlay is needed.  With ``visible_radius_m`` only cells whose
+    centre lies within radius + half a cell diagonal are kept (the main path clips to the radius before rasterising
+    with all_touched, which marks the same boundary cells).  A part whose outline cannot be read at all marks the
+    whole visible area as land (fail closed) and is counted."""
+    from rasterio.features import rasterize
+    from rasterio.transform import from_origin
+
+    from . import geom_guard
+    c, s = math.cos(heading), math.sin(heading)
+    feats, unreadable = [], False
+    for g in geoms:
+        try:
+            polys = geom_guard.polygon_rings(g)
+        except Exception as exc:
+            geom_guard.note("buffer_rule.land_clearance_raster.unreadable", exc)
+            unreadable = True
+            continue
+        for rings in polys:
+            local = []
+            for r in rings:
+                dx, dy = r[:, 0] - ax, r[:, 1] - ay
+                local.append(np.stack([c * dx + s * dy, -s * dx + c * dy], axis=1).tolist())
+            feats.append(({"type": "Polygon", "coordinates": local}, 1))
+    land = np.zeros((size, size), dtype=bool)
+    if feats:
+        mask = rasterize(feats, out_shape=(size, size),
+                         transform=from_origin(-extent - 0.5 * cell, extent + 0.5 * cell, cell, cell),
+                         fill=0, all_touched=True, dtype=np.uint8)
+        land = np.flipud(mask).astype(bool)
+    if unreadable:
+        land[:] = True
+    if visible_radius_m:
+        centres = np.arange(size, dtype=np.float64) * cell - extent
+        land &= np.hypot(centres[None, :], centres[:, None]) <= float(visible_radius_m) + 0.5 * math.sqrt(2.0) * cell
+    return land
 
 
 def sample_clearance(sdf, points_xy, half_extent_m, cell_size_m):

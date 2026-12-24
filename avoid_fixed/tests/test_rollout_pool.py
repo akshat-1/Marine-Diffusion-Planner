@@ -193,11 +193,15 @@ def _check_compact_multiroot(fz, tmp, freeze):
     assert [e["syn_id"] for e in p12.index_map] == [e["syn_id"] for e in p21.index_map]
     assert sorted(e["syn_id"] for e in p12.index_map) == sorted(e["syn_id"] for e in src.index_map)
     _ = p12[len(p12) - 1]                                   # a row of the second store reads through its store
-    dup = FrozenWindowPool(full + ":" + h1, levels="v3")    # h1 duplicates part of full (byte-identical copies)
-    assert dup.n_windows == n_keep and dup.dup_dropped == FrozenStore(h1).__len__()
+    # the duplicate checks need a non-empty half: with few rollout XMLs every kept window can sit in one source
+    # shard, which leaves the other half empty (2026-12-24 fixture fix)
+    half = h1 if len(FrozenStore(h1)) else h2
+    assert len(FrozenStore(half)) > 0
+    dup = FrozenWindowPool(full + ":" + half, levels="v3")  # the half duplicates part of full (byte-identical copies)
+    assert dup.n_windows == n_keep and dup.dup_dropped == FrozenStore(half).__len__()
     assert dup.verify_duplicates()[0] == {"copy_identical": dup.dup_dropped}
     bad = os.path.join(tmp, "c_h1_bad")                     # same keys, index crc no longer matches the bytes
-    shutil.copytree(h1, bad)
+    shutil.copytree(half, bad)
     st = FrozenStore(bad, verify=False)
     tag = st.shards[0]
     ip = os.path.join(bad, tag + ".idx.npy")
@@ -211,7 +215,7 @@ def _check_compact_multiroot(fz, tmp, freeze):
         raise AssertionError("a copy whose crc does not match its bytes passed the duplicate check")
     except FrozenIntegrityError:
         pass
-    _check_dedupe(full, h1, n_keep, tmp)
+    _check_dedupe(full, half, n_keep, tmp)
 
 
 def test_frozen_store():

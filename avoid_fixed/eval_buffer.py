@@ -27,12 +27,12 @@ import json
 import math
 import os
 import time
-import zlib
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Subset
 
+from . import splits as _splits
 from .preparedataset import AISScenarioDataset, variable_size_collate
 from .model import DpVlaConfig, DpVlaModel, DiffusionSDE, NoiseScheduleVP, TimeSampler, state_dict_has_land
 from .model import state_dict_has_ego_size, ego_size_features
@@ -45,7 +45,7 @@ from . import guidance
 
 
 def holdout(path, frac=0.3):
-    return (zlib.crc32(os.path.basename(str(path)).encode("utf-8")) % 10000) < int(round(frac * 10000))
+    return _splits.eval_holdout(path, frac)
 
 
 def load_model(path, which, device):

@@ -317,9 +317,58 @@ def _init_from_checkpoint(path, which, raw_model, device, map_mode, allow_legacy
             "source_run_synthetic_frac": ckpt.get("synthetic_frac")}
 
 
+def _checkpoint_candidates(dirs):
+    """[(epoch, path)] of checkpoint_epoch_<n>.pt in ``dirs``: newest epoch first, one entry per real file."""
+    import glob
+    import re
+    seen, out = set(), []
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for f in glob.glob(os.path.join(d, "checkpoint_epoch_*.pt")):
+            m = re.search(r"checkpoint_epoch_(\d+)\.pt$", f)
+            real = os.path.realpath(f)
+            if m and real not in seen:
+                seen.add(real)
+                out.append((int(m.group(1)), f))
+    return sorted(out, key=lambda t: -t[0])
+
+
+def _checkpoint_problem(checkpoint):
+    """Why a loaded checkpoint cannot be resumed (NaN weights or a non-finite loss), or None."""
+    if not isinstance(checkpoint, dict):
+        return None                       # left to the contract check
+    model = checkpoint.get("model")
+    if isinstance(model, dict) and any(torch.isnan(p).any() for p in model.values() if isinstance(p, torch.Tensor)):
+        return "NaN weights"
+    loss = checkpoint.get("loss")
+    if loss == "nan" or (isinstance(loss, float) and not math.isfinite(loss)):
+        return f"non-finite loss {loss}"
+    return None
+
+
+def _newest_usable_checkpoint(candidates, load):
+    """Load the newest candidate that reads and holds no NaN.  Returns (path, checkpoint, unusable) with
+    unusable = [(path, reason)] for every newer file that was skipped; (None, None, unusable) if none is usable."""
+    unusable = []
+    for _epoch, path in candidates:
+        print(f"Loading latest goal-conditioned checkpoint from '{path}'...")
+        try:
+            checkpoint = load(path)
+        except Exception as err:
+            unusable.append((path, f"unreadable: {err}"))
+            continue
+        why = _checkpoint_problem(checkpoint)
+        if why:
+            unusable.append((path, why))
+            continue
+        return path, checkpoint, unusable
+    return None, None, unusable
+
+
 def main():
     import argparse
-    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""  # no personal fallback
     default_scenario_dir = os.environ.get("SCENARIO_DIR")
     if not default_scenario_dir:
         for cand in [os.path.join(os.environ.get("SCRATCH_ROOT", f"/scratch/{os.environ.get('USER', '')}"), "generated_scenarios"), f"/scratch/{user}/generated_scenarios", "/scratch/generated_scenarios", os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_saved", "generated_scenarios"), "data/all_scenerios"]:
@@ -359,6 +408,14 @@ def main():
         help=(
             "Keep an incompatible checkpoint for inspection and start from epoch 0 "
             "instead of terminating; the incompatible weights are never loaded"
+        ),
+    )
+    parser.add_argument(
+        "--fresh-on-unusable-checkpoint",
+        action="store_true",
+        help=(
+            "If every checkpoint in the weight dir is unreadable or holds NaN weights/loss, start again from "
+            "epoch 0 (the pre-2026-12-24 behaviour) instead of stopping with an error"
         ),
     )
     parser.add_argument("--map-mode", choices=("ring", "local_tiles"), default="local_tiles",
@@ -626,30 +683,30 @@ def main():
                         else os.path.join(SCRIPT_DIR, f"weights_goal_{MAP_MODE}"))
     weight_dir = local_weight_dir
     os.makedirs(weight_dir, exist_ok=True)
-    checkpoint_path = None
-    latest_epoch = -1
     search_dirs = [weight_dir, local_weight_dir]
     import glob, re
-    for d in search_dirs:
-        if os.path.exists(d):
-            for ckpt_file in sorted(glob.glob(os.path.join(d, "checkpoint_epoch_*.pt"))):
-                m = re.search(r'checkpoint_epoch_(\d+)\.pt$', ckpt_file)
-                if m:
-                    ep = int(m.group(1))
-                    if ep > latest_epoch:
-                        latest_epoch = ep
-                        checkpoint_path = ckpt_file
+    checkpoint_candidates = _checkpoint_candidates(search_dirs)
+    checkpoint_path = checkpoint_candidates[0][1] if checkpoint_candidates else None
 
     start_epoch = 0
     INIT_FROM = None
 
     if checkpoint_path and os.path.exists(checkpoint_path):
-        print(f"Loading latest goal-conditioned checkpoint from '{checkpoint_path}'...")
-        try:
-            checkpoint = torch.load(checkpoint_path, map_location=device)
-        except Exception as ckpt_err:
-            print(f"⚠️ Notice reading checkpoint '{checkpoint_path}': {ckpt_err}. Starting training from scratch.")
-            checkpoint = None
+        # An unreadable or NaN checkpoint used to restart training from epoch 0 without --init-ckpt (silently
+        # discarding the run).  Now: fall back to the newest usable older checkpoint, else stop.
+        checkpoint_path, checkpoint, unusable = _newest_usable_checkpoint(
+            checkpoint_candidates, lambda p: torch.load(p, map_location=device))
+        for bad_path, why in unusable:
+            print(f"⚠️ Checkpoint '{bad_path}' is unusable: {why}")
+        if checkpoint is None:
+            if not args.fresh_on_unusable_checkpoint:
+                raise RuntimeError(
+                    f"No usable checkpoint among {len(unusable)} in {weight_dir}; refusing to restart from scratch. "
+                    "Restore a checkpoint (slim snapshots, if kept, are in '<weight dir>_snapshots' and load with "
+                    "--init-ckpt), or pass --fresh-on-unusable-checkpoint to start again from epoch 0.")
+            print("⚠️ --fresh-on-unusable-checkpoint: starting training from scratch (epoch 0).")
+        elif unusable:
+            print(f"⚠️ Resuming from the older checkpoint '{checkpoint_path}' instead.")
         if checkpoint is not None:
             try:
                 validate_checkpoint(checkpoint, allow_legacy=args.allow_legacy_checkpoint)
@@ -663,20 +720,15 @@ def main():
                 checkpoint = None
         if checkpoint is not None:
             try:
-                has_nan = any(torch.isnan(p).any() for p in checkpoint["model"].values() if isinstance(p, torch.Tensor))
-                if has_nan or checkpoint.get("loss") == "nan" or (isinstance(checkpoint.get("loss"), float) and not torch.isfinite(torch.tensor(checkpoint["loss"]))):
-                    print(f"⚠️ Notice: Checkpoint '{checkpoint_path}' contains NaN weights/loss. Discarding corrupted checkpoint and starting fresh.")
-                    start_epoch = 0
-                else:
-                    raw_model.load_state_dict(checkpoint["model"], strict=True)
-                    if "ema" in checkpoint:
-                        ema.load_state_dict(checkpoint["ema"], strict=True)
-                    if "optimizer" in checkpoint:
-                        optimizer.load_state_dict(checkpoint["optimizer"])
-                    start_epoch = checkpoint.get("epoch", 0)
-                    INIT_FROM = checkpoint.get("init_from")
-                    previous_loss = checkpoint.get("loss", "Unknown")
-                    print(f"Resuming goal-conditioned training from epoch {start_epoch} with previous loss: {previous_loss}")
+                raw_model.load_state_dict(checkpoint["model"], strict=True)       # NaN checkpoints were skipped above
+                if "ema" in checkpoint:
+                    ema.load_state_dict(checkpoint["ema"], strict=True)
+                if "optimizer" in checkpoint:
+                    optimizer.load_state_dict(checkpoint["optimizer"])
+                start_epoch = checkpoint.get("epoch", 0)
+                INIT_FROM = checkpoint.get("init_from")
+                previous_loss = checkpoint.get("loss", "Unknown")
+                print(f"Resuming goal-conditioned training from epoch {start_epoch} with previous loss: {previous_loss}")
             except Exception as ckpt_err:
                 raise RuntimeError(
                     f"Checkpoint '{checkpoint_path}' passed contract validation but "

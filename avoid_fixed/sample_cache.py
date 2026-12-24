@@ -23,7 +23,6 @@ import pickle
 import shutil
 import sys
 import time
-import zlib
 
 import numpy as np
 import torch
@@ -32,6 +31,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "avoid_fixed"
 
+from . import splits as _splits  # noqa: E402
 from .preparedataset import AISScenarioDataset  # noqa: E402
 from .checkpoint_contract import STATE_SIGNS  # noqa: E402
 
@@ -58,7 +58,7 @@ EVAL_HOLDOUT_FRAC = 0.3          # train_rl's label hold-out: crc32(basename) % 
 
 
 def eval_holdout(basename: str, frac: float = EVAL_HOLDOUT_FRAC) -> bool:
-    return (zlib.crc32(basename.encode("utf-8")) % 10000) < int(round(frac * 10000))
+    return _splits.eval_holdout(basename, frac)
 
 
 def _dataset(scenario_dir: str, index_cache_file: str) -> AISScenarioDataset:

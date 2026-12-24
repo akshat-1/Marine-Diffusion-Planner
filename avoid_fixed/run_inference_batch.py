@@ -13,6 +13,7 @@ import time
 import numpy as np
 import torch
 
+from . import splits as _splits
 from .inference_direct import _load_model, run_single_goal
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,8 +42,7 @@ def expert_track(xml_in, ego_id=None):
 
 
 def is_holdout(fname, frac=0.3):
-    import zlib
-    return (zlib.crc32(os.path.basename(str(fname)).encode("utf-8")) % 10000) < int(round(frac * 10000))
+    return _splits.eval_holdout(fname, frac)
 
 
 def detour_goal(scenario_stem, anchor, real_goal, seed=0, min_clear_m=150.0):
@@ -276,6 +276,9 @@ def main():
               f"{np.median([r['min_clear_m'] for r in mc]):.0f} m | mean share of steps inside 4L buffer "
               f"{np.mean([r['frac_in_buffer4'] for r in mc]):.3f} | reached & never on land "
               f"{sum(r['reached_goal'] and r['min_clear_m'] >= 0 for r in mc)}/{len(mc)}")
+    ge = [int(r.get("geometry_errors", 0)) for r in ok]
+    print(f"\ngeometry errors in land checks (raw-outline fallback used): {sum(ge)} in "
+          f"{sum(g > 0 for g in ge)}/{len(ok)} runs")
     wl = [w for r in ok for w in r.get("water_log", [])]
     if wl:
         fb = sum("fallback" in w for w in wl)

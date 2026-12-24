@@ -38,13 +38,24 @@ def mcnemar_exact(b: int, c: int) -> float:
     return min(1.0, 2 * tail / (1 << n))
 
 
+BOOT_BLOCK_ELEMENTS = 4_000_000      # resample indices per block (32 MB of int64)
+
+
 def boot_ci(x: np.ndarray, reps: int, rng: np.random.Generator, alpha: float = 0.05):
-    """Percentile bootstrap interval of the mean of per-scene values x [N]."""
+    """Percentile bootstrap interval of the mean of per-scene values x [N].
+
+    The [reps, N] index matrix is drawn in row blocks: numpy's generator yields the same draws as one big call
+    (test_guide_eval_stats checks this), so the interval is unchanged while memory stays near 2 x 32 MB instead of
+    ~1.4 GB at N ~ 9k and reps = 10000."""
     n = x.size
     if n == 0:
         return [None, None]
-    idx = rng.integers(0, n, size=(reps, n))
-    m = x[idx].mean(axis=1)
+    rows = max(1, BOOT_BLOCK_ELEMENTS // n)
+    blocks = []
+    for start in range(0, reps, rows):
+        idx = rng.integers(0, n, size=(min(rows, reps - start), n))
+        blocks.append(x[idx].mean(axis=1))
+    m = np.concatenate(blocks) if blocks else np.empty(0)
     return [float(np.quantile(m, alpha / 2)), float(np.quantile(m, 1 - alpha / 2))]
 
 

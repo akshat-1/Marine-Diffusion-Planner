@@ -1042,8 +1042,10 @@ class AISScenarioDataset(Dataset):
             try:
                 clear = expert_path_clear_exact(static_obs, path_world,
                                                 ego_len, ego_width, margin_m=self.expert_clear_margin_m)
-            except Exception:
-                clear = True          # geometry failure: do not silently drop data
+            except Exception as exc:
+                from .geom_guard import note as _geom_note
+                _geom_note("preparedataset.expert_path_clear_exact", exc)
+                clear = True          # geometry failure: keep the window (counted and printed by geom_guard)
             if clear and self.expert_history_check:
                 # 2026-12-20: the recorded HISTORY runs through land (piers / mis-mapped harbours, ~7% of windows):
                 # the scene contradicts its own map, so do not imitate it either
@@ -1053,8 +1055,9 @@ class AISScenarioDataset(Dataset):
                     clear = not history_crosses_land(hist_world, geoms,
                                                      margin_m=history_margin_m(
                                                          getattr(getattr(ego_vessel, "obstacle_shape", None), "width", 0.0)))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    from .geom_guard import note as _geom_note
+                    _geom_note("preparedataset.history_crosses_land", exc)     # keep the window, as above
             result["expert_clear"] = torch.tensor(bool(clear))
         include_reward_rasters = (
             self.build_reward_rasters

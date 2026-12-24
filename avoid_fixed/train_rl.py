@@ -131,6 +131,7 @@ if not any(
 log = logging.getLogger("train_rl_cheap")
 
 # ── explicit package imports ────────────────────────────────────────────────
+from . import splits as _splits  # noqa: E402
 from .anchor_planner import (                                           # noqa: E402
     build_anchor_actions,
     path_is_clear,
@@ -361,9 +362,8 @@ def _parse_mix(text, names=None):
 
 
 def _is_holdout_file(file_path, frac):
-    """Stable file-level split: all windows of a scenario file are either train or held out."""
-    import zlib
-    return (zlib.crc32(os.path.basename(str(file_path)).encode("utf-8")) % 10000) < int(round(frac * 10000))
+    """Stable file-level split: all windows of a scenario file are either train or held out (splits.py)."""
+    return _splits.eval_holdout(file_path, frac)
 
 
 def _load_label_pools(paths, dataset, holdout_frac):
@@ -634,7 +634,7 @@ def _remove_previous_rl_checkpoints(weight_dir: str, keep_path: str) -> list[str
 def main():
     import argparse
 
-    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""  # no personal fallback
     default_scenario_dir = os.environ.get("SCENARIO_DIR")
     if not default_scenario_dir:
         for cand in [

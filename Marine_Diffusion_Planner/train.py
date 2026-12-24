@@ -171,7 +171,7 @@ def _all_ranks_finite(value, device, is_distributed):
 
 def main():
     import argparse
-    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""  # no personal fallback
     default_scenario_dir = os.environ.get("SCENARIO_DIR")
     if not default_scenario_dir:
         for cand in [f"/scratch/{user}/generated_scenarios", f"/scratch/{user}/generated_scenarios", "/scratch/generated_scenarios", os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_saved", "generated_scenarios"), "data/all_scenerios"]:

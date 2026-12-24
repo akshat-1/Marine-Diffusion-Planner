@@ -45,6 +45,7 @@ from .model import state_dict_has_ego_size, ego_size_features
 from .utils import ZScoreNormalizer, normalize_xy, clamp_normalized_goal
 from .checkpoint_contract import validate_checkpoint, SCENARIO_SWAY_SIGN, SCENARIO_YAW_RATE_SIGN
 from .preparedataset import MAP_POINTS, build_map_polylines, scenario_body_motion
+from . import geom_guard
 
 INFERENCE_LIVE_LOG_PATH = os.path.join(SCRIPT_DIR, "inference.log")
 
@@ -213,10 +214,16 @@ def _point_clear_of_land(pos, static_obstacles, clearance=70.0):
         shp_obj = getattr(shape, "shapely_object", None)
         if shp_obj is not None:
             try:
-                if shp_obj.distance(pt) < clearance:
+                dist = shp_obj.distance(pt)
+            except Exception as exc:                 # bad polygon: raw outline, never "clear" by default
+                geom_guard.note("inference_direct._point_clear_of_land", exc)
+                try:
+                    dist = geom_guard.outline_distance(shp_obj, float(pos[0]), float(pos[1]))
+                except Exception as exc2:
+                    geom_guard.note("inference_direct._point_clear_of_land.unreadable", exc2)
                     return False
-            except Exception:
-                pass
+            if dist < clearance:
+                return False
         elif hasattr(shape, "center"):
             c = shape.center
             if np.hypot(pos[0] - c[0], pos[1] - c[1]) < clearance:
@@ -495,10 +502,12 @@ def check_collisions_at_step(ego_poly, static_obstacles, dynamic_obstacles_state
         shp_obj = getattr(shape, "shapely_object", None)
         if shp_obj is not None:
             try:
-                if ego_poly.intersects(shp_obj):
-                    n_static += 1
-            except Exception:
-                pass
+                hit = ego_poly.intersects(shp_obj)
+            except Exception as exc:                 # bad polygon: raw outline; unreadable counts as a contact
+                geom_guard.note("inference_direct.check_collisions_at_step.static", exc)
+                hit = _outline_hit(shp_obj, ego_poly, "static")
+            if hit:
+                n_static += 1
         elif hasattr(shape, "center"):
             c = shape.center
             if np.hypot(ego_poly.centroid.x - c[0], ego_poly.centroid.y - c[1]) < 30.0:
@@ -509,11 +518,22 @@ def check_collisions_at_step(ego_poly, static_obstacles, dynamic_obstacles_state
         d_pos, d_orient, d_length, d_width = dyn_info
         ship_poly = get_ship_polygon(d_pos[0], d_pos[1], d_orient, length=d_length, width=d_width)
         try:
-            if ego_poly.intersects(ship_poly):
-                n_dynamic += 1
-        except Exception:
-            pass
+            hit = ego_poly.intersects(ship_poly)
+        except Exception as exc:
+            geom_guard.note("inference_direct.check_collisions_at_step.dynamic", exc)
+            hit = _outline_hit(ship_poly, ego_poly, "dynamic")
+        if hit:
+            n_dynamic += 1
     return n_static, n_dynamic
+
+
+def _outline_hit(geom, ego_poly, kind):
+    """Fallback contact test on raw outlines (geom_guard); a geometry that cannot be read at all counts as a hit."""
+    try:
+        return geom_guard.outline_intersects(geom, np.asarray(ego_poly.exterior.coords))
+    except Exception as exc:
+        geom_guard.note(f"inference_direct.check_collisions_at_step.{kind}.unreadable", exc)
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -809,6 +829,7 @@ def run_single_goal(
     generation_count = 0
     static_collisions = 0
     dynamic_collisions = 0
+    geometry_errors_at_start = geom_guard.total()      # shapely errors in land checks during this run
 
     # Pre-build surrounding vessel state lookup
     surrounding_state_lists = {}
@@ -995,7 +1016,8 @@ def run_single_goal(
         f"steps={len(predicted_states)}, termination={termination_reason}, "
         f"final_pos=({final_position[0]:.1f}, {final_position[1]:.1f}), "
         f"final_dist={goal_distance:.1f}m, "
-        f"collisions(static={static_collisions}, dynamic={dynamic_collisions})")
+        f"collisions(static={static_collisions}, dynamic={dynamic_collisions}), "
+        f"geometry_errors={geom_guard.total() - geometry_errors_at_start}")
     return {
         "checkpoint": checkpoint_path,
         "ego_id": int(ego_ship.obstacle_id),
@@ -1007,6 +1029,7 @@ def run_single_goal(
         "termination_reason": termination_reason,
         "static_collisions": static_collisions,
         "dynamic_collisions": dynamic_collisions,
+        "geometry_errors": geom_guard.total() - geometry_errors_at_start,
         "output": output_path,
         "guide": str(guide_spec) if guide_spec is not None else "0",
         "guide_mode": guide_mode,

@@ -307,7 +307,7 @@ def resolve_scratch_paths(cli_scratch_dir=None, cli_raw_dir=None, cli_output_dir
 
         # Check standard HPC cluster user scratch locations
         if not scratch_dir:
-            user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+            user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""  # no personal fallback
             candidate_paths = [
                 f"/scratch/{user}",
                 f"/scratch/{user}",
@@ -556,6 +556,8 @@ def process_file_worker(
     except Exception as e:
         log.error(f"❌ [{thread_name}] Scenario generation failed for {formatted_zst_name}: {e}")
         mark_file_in_checkpoint(checkpoint_file, checkpoint_data, filename, status="failed", error_msg=str(e))
+        # stop here: do not mark the file completed and never delete the raw input of a failed generation
+        return False
 
     # -----------------------------------------------------------------------
     # Step 5: Mark File Completed in Permanent Checkpoint
@@ -565,10 +567,10 @@ def process_file_worker(
         checkpoint_data=checkpoint_data,
         filename=filename,
         status="completed",
-        scenarios_count=saved_stats["count"],
+        scenarios_count=gen_scenarios_count,
         file_size=raw_bytes
     )
-    log.info(f"📋 [{thread_name}] Updated permanent checkpoint: '{filename}' marked COMPLETED ({saved_stats['count']} scenarios generated).")
+    log.info(f"📋 [{thread_name}] Updated permanent checkpoint: '{filename}' marked COMPLETED ({gen_scenarios_count} scenarios generated).")
 
     # -----------------------------------------------------------------------
     # Step 6: Automatically Remove Raw Input File & Intermediate ZST from Scratch

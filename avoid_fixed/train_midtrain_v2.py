@@ -51,6 +51,7 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, Dataset, Subset
 
+from . import splits as _splits
 from .train_goal import (build_loader, _init_from_checkpoint, live_print, _checkpoint_value_to_cpu,
                          _all_ranks_finite)
 from .preparedataset import AISScenarioDataset, variable_size_collate
@@ -73,7 +74,7 @@ EVAL_HOLDOUT_FRAC = 0.3
 
 
 def eval_holdout(path, frac=EVAL_HOLDOUT_FRAC):
-    return (zlib.crc32(os.path.basename(str(path)).encode("utf-8")) % 10000) < int(round(frac * 10000))
+    return _splits.eval_holdout(path, frac)
 
 
 def syn_val_split(path, frac):
@@ -1097,8 +1098,10 @@ def main():
         os.makedirs(snap_dir, exist_ok=True)
         exports = [(TAG_SYN, "")] + ([(TAG_WAYPOINT, "_waypoint")] if pool_has_waypoint() else [])
         if (args.snapshot_every and epoch % args.snapshot_every == 0) or epoch == args.epochs:
-            for tg, sfx in exports:
-                torch.save(standard_ckpt(epoch, tg), os.path.join(snap_dir, f"checkpoint_epoch_{epoch}{sfx}.pt"))
+            for tg, sfx in exports:              # atomic, like checkpoint_best: a killed job leaves no half file
+                snap_p = os.path.join(snap_dir, f"checkpoint_epoch_{epoch}{sfx}.pt")
+                torch.save(standard_ckpt(epoch, tg), snap_p + ".tmp")
+                os.replace(snap_p + ".tmp", snap_p)
         if state["best_epoch"] == epoch:
             for tg, sfx in exports:
                 tmp_p = os.path.join(snap_dir, f"checkpoint_best{sfx}.pt.tmp")

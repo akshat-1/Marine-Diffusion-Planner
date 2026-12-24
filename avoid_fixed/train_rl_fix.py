@@ -508,7 +508,7 @@ def _remove_previous_rl_checkpoints(weight_dir: str, keep_path: str) -> list[str
 def main():
     import argparse
 
-    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""  # no personal fallback
     default_scenario_dir = os.environ.get("SCENARIO_DIR")
     if not default_scenario_dir:
         for cand in [

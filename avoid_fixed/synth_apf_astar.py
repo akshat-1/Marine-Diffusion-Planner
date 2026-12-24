@@ -28,10 +28,10 @@ import random
 import time
 import types
 import xml.etree.ElementTree as ET
-import zlib
 
 import numpy as np
 
+from . import splits as _splits
 from .astar_planner import CoastlineGraphPlanner
 from .buffer_rule import (K_CONF, K_OPEN, K_PORT, corridor_required, effective_length, effective_width, hull_radius,
                           required_buffer, tier_from_start_clearance)
@@ -47,7 +47,7 @@ def wrap(a):
 
 
 def is_holdout(file_path, frac):
-    return (zlib.crc32(os.path.basename(str(file_path)).encode("utf-8")) % 10000) < int(round(frac * 10000))
+    return _splits.eval_holdout(file_path, frac)
 
 
 def cropped_scenario(scenario, center, radius):
