@@ -1,0 +1,11 @@
+# Versions the tests were run with (Python 3.11, CPU). Training needs a CUDA build of the same torch version.
+torch==2.14.0
+numpy==1.26.4
+scipy==1.15.3
+shapely==2.1.2
+rasterio==1.4.4
+commonocean-io==2025.1
+commonroad-io==2023.1
+matplotlib==3.6.3
+pytest==9.1.1
+# Optional: transformers (model/configuration_dp_vla.py uses a plain stand-in class without it).
